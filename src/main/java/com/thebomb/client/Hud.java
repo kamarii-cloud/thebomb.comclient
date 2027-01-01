@@ -53,7 +53,8 @@ public final class Hud {
 
         int cx = g.getScaledWindowWidth() / 2, cy = g.getScaledWindowHeight() / 2 + 14;
         if (Module.MACE.enabled && c.player.getMainHandStack().isOf(Items.MACE)) {
-            boolean ready = c.player.fallDistance >= Module.MACE.value / 10.0 && !c.player.isOnGround();
+            boolean ready = c.player.fallDistance >= Math.max(
+                    Module.MACE.settings.breachHeight, Module.MACE.settings.densityHeight) && !c.player.isOnGround();
             center(g, c, ready ? "SMASH WINDOW" : String.format("Fall %.1f", (double) c.player.fallDistance), cx, cy, ready ? 0xFFC77DFF : 0xFFAAAAAA);
             cy += 11;
         }
