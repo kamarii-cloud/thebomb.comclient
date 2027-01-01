@@ -4,7 +4,6 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.item.CrossbowItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.util.Hand;
@@ -12,17 +11,14 @@ import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.Vec3d;
 
-/** Trainers only observe your input. The two actions run in singleplayer only. */
+/** Gameplay modules. Existing Module, Config, HUD and keybind APIs are preserved. */
 public final class Practice {
-    static String status = "";
-    private static long statusUntil, cueAt, lastAction, unloadedAt;
-    private static boolean useWas, attackWas, cueDone, wasCharged;
-    private static final int[] step = new int[3];
-    private static final long[] start = new long[3];
-    private static int pearlTicks = -1, oldSlot;
+    private static String status = "";
+    private static long statusUntil, lastAttack, lastAction;
+    private static int pearlTicks = -1, oldSlot = -1;
 
-    static void message(String s) {
-        status = s;
+    static void message(String text) {
+        status = text;
         statusUntil = System.currentTimeMillis() + 2500;
     }
 
@@ -32,113 +28,57 @@ public final class Practice {
 
     static void reset() {
         pearlTicks = -1;
-        cueAt = 0;
-        step[0] = step[1] = step[2] = 0;
+        oldSlot = -1;
+        lastAttack = 0;
     }
 
-    static boolean onMob(MinecraftClient c) {
-        return c.crosshairTarget instanceof EntityHitResult hit
-                && hit.getEntity() instanceof LivingEntity
-                && !(hit.getEntity() instanceof PlayerEntity);
-    }
-
-    /** Degrees between your crosshair and the closest non-player mob, or -1. */
+    /** Kept for compatibility with the existing HUD. */
     static double aimError(MinecraftClient c) {
+        if (c.player == null || c.world == null) return -1;
         Vec3d eye = c.player.getEyePos();
         Vec3d look = c.player.getRotationVec(1f);
         double best = -1;
         for (Entity e : c.world.getEntities()) {
             if (!(e instanceof LivingEntity) || e instanceof PlayerEntity || !e.isAlive()) continue;
             if (c.player.distanceTo(e) > Module.AIM.value) continue;
-            Vec3d to = e.getBoundingBox().getCenter().subtract(eye).normalize();
-            double angle = Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, look.dotProduct(to)))));
+            Vec3d delta = e.getBoundingBox().getCenter().subtract(eye);
+            if (delta.lengthSquared() < 0.0001) continue;
+            double angle = Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, look.dotProduct(delta.normalize())))));
             if (best < 0 || angle < best) best = angle;
         }
         return best;
     }
 
     static void tick(MinecraftClient c) {
-        boolean playing = c.currentScreen == null;
-        boolean use = playing && c.options.useKey.isPressed();
-        boolean attack = playing && c.options.attackKey.isPressed();
-        boolean usePressed = use && !useWas;
-        boolean attackPressed = attack && !attackWas;
-        useWas = use;
-        attackWas = attack;
-        long now = System.currentTimeMillis();
-        Item held = c.player.getMainHandStack().getItem();
+        if (c.player == null || c.world == null || c.interactionManager == null) { reset(); return; }
+        if (c.currentScreen != null) return;
 
-        if (Module.TRIGGER.enabled) {
-            if (onMob(c) && c.player.getAttackCooldownProgress(0f) >= 1f) {
-                if (cueAt == 0) { cueAt = now + Module.TRIGGER.value; cueDone = false; }
-                if (attackPressed && !cueDone) {
-                    message(now < cueAt ? "Too early" : "Reaction " + (now - cueAt) + " ms");
-                    cueDone = true;
-                } else if (!cueDone && now >= cueAt) {
-                    message("CLICK!");
-                }
-            } else {
-                cueAt = 0;
+        // TriggerBot: performs an attack on a non-player living entity under the crosshair.
+        // The existing TRIGGER.value is a minimum interval in milliseconds.
+        if (Module.TRIGGER.enabled && c.crosshairTarget instanceof EntityHitResult hit
+                && hit.getEntity() instanceof LivingEntity target
+                && !(target instanceof PlayerEntity) && target.isAlive()
+                && c.player.getAttackCooldownProgress(0f) >= 1f
+                && c.player.distanceTo(target) <= 3.0) {
+            long now = System.currentTimeMillis();
+            if (now - lastAttack >= Math.max(50, Module.TRIGGER.value)) {
+                c.interactionManager.attackEntity(c.player, target);
+                c.player.swingHand(Hand.MAIN_HAND);
+                lastAttack = now;
             }
         }
 
-        if (Module.CRYSTAL.enabled) {
-            drill(0, Module.CRYSTAL, new boolean[] {
-                    usePressed && held == Items.OBSIDIAN,
-                    usePressed && held == Items.END_CRYSTAL,
-                    attackPressed});
-        }
-        if (Module.ANCHOR.enabled) {
-            drill(1, Module.ANCHOR, new boolean[] {
-                    usePressed && held == Items.RESPAWN_ANCHOR,
-                    usePressed && held == Items.GLOWSTONE,
-                    usePressed && held != Items.GLOWSTONE && held != Items.RESPAWN_ANCHOR});
-        }
-        if (Module.CART.enabled) {
-            drill(2, Module.CART, new boolean[] {
-                    usePressed && held == Items.RAIL,
-                    usePressed && held == Items.TNT_MINECART,
-                    usePressed && (held == Items.BOW || held == Items.CROSSBOW)});
-        }
-
-        if (Module.XBOW.enabled && held == Items.CROSSBOW) {
-            boolean charged = CrossbowItem.isCharged(c.player.getMainHandStack());
-            if (wasCharged && !charged) unloadedAt = now;
-            if (!wasCharged && charged && unloadedAt > 0) {
-                result("Reload", now - unloadedAt, Module.XBOW.value);
-                unloadedAt = 0;
-            }
-            wasCharged = charged;
-        } else {
-            wasCharged = false;
-            unloadedAt = 0;
-        }
-
+        // Finish a previously started pearl -> wind charge action.
         if (pearlTicks >= 0) {
-            if (!c.isInSingleplayer() || c.currentScreen != null) {
+            if (pearlTicks-- == 0) {
+                if (select(c, Items.WIND_CHARGE)) {
+                    c.interactionManager.interactItem(c.player, Hand.MAIN_HAND);
+                    c.player.swingHand(Hand.MAIN_HAND);
+                }
+                restore(c);
                 pearlTicks = -1;
-            } else if (pearlTicks-- == 0) {
-                if (select(c, Items.WIND_CHARGE)) c.interactionManager.interactItem(c.player, Hand.MAIN_HAND);
-                c.player.getInventory().setSelectedSlot(oldSlot);
             }
         }
-    }
-
-    private static void drill(int i, Module m, boolean[] done) {
-        long now = System.currentTimeMillis();
-        if (step[i] > 0 && now - start[i] > 5000) step[i] = 0;
-        if (!done[step[i]]) return;
-        if (step[i] == 0) start[i] = now;
-        if (++step[i] == done.length) {
-            result(m.title, now - start[i], m.value);
-            step[i] = 0;
-        } else {
-            message(m.title + " step " + step[i] + "/" + done.length);
-        }
-    }
-
-    private static void result(String name, long ms, int goal) {
-        message(name + ": " + ms + " ms" + (ms <= goal ? " - goal met!" : " (goal " + goal + ")"));
     }
 
     private static boolean select(MinecraftClient c, Item item) {
@@ -148,25 +88,41 @@ public final class Practice {
                 return true;
             }
         }
-        message("Missing item in hotbar");
+        message("Missing " + item.getName().getString() + " in hotbar");
         return false;
     }
 
+    private static void restore(MinecraftClient c) {
+        if (oldSlot >= 0 && oldSlot < 9) c.player.getInventory().setSelectedSlot(oldSlot);
+        oldSlot = -1;
+    }
+
     static void action(MinecraftClient c, Module m) {
-        if (!c.isInSingleplayer()) { message("Singleplayer only"); return; }
+        if (c.player == null || c.world == null || c.interactionManager == null || c.currentScreen != null) return;
+        if (pearlTicks >= 0) return;
         long now = System.currentTimeMillis();
-        if (pearlTicks >= 0 || now - lastAction < (m == Module.COBWEB ? m.value : 1000)) return;
-        lastAction = now;
-        oldSlot = c.player.getInventory().getSelectedSlot();
+        if (now - lastAction < Math.max(100, m == Module.COBWEB ? m.value : 250)) return;
         if (m == Module.COBWEB) {
-            if (c.crosshairTarget instanceof BlockHitResult hit && c.world.getBlockState(hit.getBlockPos()).isAir()) return;
-            if (c.crosshairTarget instanceof BlockHitResult hit && select(c, Items.COBWEB)) {
-                c.interactionManager.interactBlock(c.player, Hand.MAIN_HAND, hit);
-                c.player.getInventory().setSelectedSlot(oldSlot);
+            if (!(c.crosshairTarget instanceof BlockHitResult hit)) return;
+            oldSlot = c.player.getInventory().getSelectedSlot();
+            if (!select(c, Items.COBWEB)) { oldSlot = -1; return; }
+            c.interactionManager.interactBlock(c.player, Hand.MAIN_HAND, hit);
+            c.player.swingHand(Hand.MAIN_HAND);
+            restore(c);
+            lastAction = now;
+        } else if (m == Module.PEARL) {
+            int pearl = -1, charge = -1;
+            for (int i = 0; i < 9; i++) {
+                if (c.player.getInventory().getStack(i).isOf(Items.ENDER_PEARL)) pearl = i;
+                if (c.player.getInventory().getStack(i).isOf(Items.WIND_CHARGE)) charge = i;
             }
-        } else if (select(c, Items.ENDER_PEARL)) {
+            if (pearl < 0 || charge < 0) { message("Need pearl and wind charge in hotbar"); return; }
+            oldSlot = c.player.getInventory().getSelectedSlot();
+            c.player.getInventory().setSelectedSlot(pearl);
             c.interactionManager.interactItem(c.player, Hand.MAIN_HAND);
-            pearlTicks = Math.max(1, m.value / 50);
+            c.player.swingHand(Hand.MAIN_HAND);
+            pearlTicks = Math.max(0, Math.min(5, m.value / 50));
+            lastAction = now;
         }
     }
 }
