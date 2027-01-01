@@ -185,7 +185,7 @@ public final class Practice {
             crystalHadTarget = false;
             return;
         }
-        boolean targetNearby = hasTargetNear(c, c.player.getPos(), Module.CRYSTAL);
+        boolean targetNearby = hasTargetNear(c, c.player.getBoundingBox().getCenter(), Module.CRYSTAL);
         if (Module.CRYSTAL.settings.stopOnKill && crystalHadTarget && !targetNearby) {
             Module.CRYSTAL.enabled = false;
             crystalHadTarget = false;
@@ -228,14 +228,15 @@ public final class Practice {
     private static void tickAnchor(MinecraftClient c, long now) {
         if (!Module.ANCHOR.enabled || now - lastAnchor < Math.max(0, Module.ANCHOR.settings.delayMs)
                 || !(c.crosshairTarget instanceof BlockHitResult hit)) return;
-        if (c.world.getDimension().respawnAnchorWorks()) return;
+        if (c.world.getRegistryKey().equals(World.NETHER)) return;
 
         var pos = hit.getBlockPos();
         var state = c.world.getBlockState(pos);
         Vec3d center = Vec3d.ofCenter(pos);
         if (c.player.getEyePos().squaredDistanceTo(hit.getPos()) > Module.ANCHOR.settings.range * Module.ANCHOR.settings.range
                 || !hasTargetNear(c, center, Module.ANCHOR)) return;
-        if (Module.ANCHOR.settings.safeAnchor && c.player.getPos().distanceTo(center) < 5.0) return;
+        if (Module.ANCHOR.settings.safeAnchor
+                && c.player.getBoundingBox().getCenter().distanceTo(center) < 5.0) return;
 
         if (!state.isOf(Blocks.RESPAWN_ANCHOR)) {
             if (c.world.getBlockState(pos.offset(hit.getSide())).isAir()
@@ -448,7 +449,7 @@ public final class Practice {
         double rangeSquared = module.settings.range * module.settings.range;
         for (Entity entity : c.world.getEntities()) {
             if (entity != c.player && isTarget(entity, module)
-                    && entity.getPos().squaredDistanceTo(position) <= rangeSquared) return true;
+                    && entity.getBoundingBox().getCenter().squaredDistanceTo(position) <= rangeSquared) return true;
         }
         return false;
     }

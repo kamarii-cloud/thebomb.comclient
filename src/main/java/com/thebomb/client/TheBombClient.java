@@ -15,6 +15,7 @@ public class TheBombClient implements ClientModInitializer {
     private static final EnumSet<Module> held = EnumSet.noneOf(Module.class);
     private static KeyBinding menuKey;
     private static float previousFlySpeed = -1;
+    private static int appliedMenuKey = Integer.MIN_VALUE;
 
     @Override
     public void onInitializeClient() {
@@ -53,12 +54,12 @@ public class TheBombClient implements ClientModInitializer {
     }
 
     private static void applyMenuKey() {
+        if (appliedMenuKey == Config.guiKey) return;
         var bound = Config.guiKey < 0 ? InputUtil.UNKNOWN_KEY
                 : InputUtil.Type.KEYSYM.createFromCode(Config.guiKey);
-        if (!menuKey.getBoundKey().equals(bound)) {
-            menuKey.setBoundKey(bound);
-            KeyBinding.updateKeysByCode();
-        }
+        menuKey.setBoundKey(bound);
+        KeyBinding.updateKeysByCode();
+        appliedMenuKey = Config.guiKey;
     }
 
     static void toggle(MinecraftClient client, Module m) {
